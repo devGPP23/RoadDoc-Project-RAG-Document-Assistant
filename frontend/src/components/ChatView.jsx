@@ -9,8 +9,8 @@ const STARTER_PROMPTS = [
   "What is the DBM laying temperature and bitumen grade?",
   "What is the quality test frequency for WMM?",
   "What does clause 13.3 say?",
+  "What is the speed limit in active work zones?",
   "How often must the Hot Mix Plant be calibrated? (OCR)",
-  "What is the PKG-2 bridge pile load test requirement?",
 ];
 
 export default function ChatView({
@@ -331,8 +331,13 @@ export default function ChatView({
                                   Superseded
                                 </span>
                               )}
+                              {p.disagrees_with?.length > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-medium">
+                                  Conflict (Same Rank)
+                                </span>
+                              )}
                               <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">
-                                {p.chunk_type} | {p.package} | score {p.score}
+                                {p.effective_date} | {p.chunk_type} | {p.package} | score {p.score}
                               </span>
                             </div>
                           </div>

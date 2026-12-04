@@ -389,6 +389,34 @@ def seed_sample_documents(db_path=None, upload_dir: Path = UPLOAD_DIR) -> None:
         ],
     )
 
+    mom4_pdf = seed_dir / "mom_04_workzone_safety.pdf"
+    _make_text_pdf(
+        mom4_pdf,
+        [
+            (
+                "Minutes of Meeting - Work Zone Safety Review",
+                [
+                    "Meeting Date: 2024-07-12 | Package: All Packages | Chaired by: Safety Officer",
+                    "Item 1 - Work-Zone Speed Limit: All construction vehicles and public traffic passing through active work zones shall observe a maximum speed limit of 40 km/h with rumble strips placed every 100 meters.",
+                ],
+            )
+        ],
+    )
+
+    mom5_pdf = seed_dir / "mom_05_traffic_audit.pdf"
+    _make_text_pdf(
+        mom5_pdf,
+        [
+            (
+                "Minutes of Meeting - Highway Traffic Audit",
+                [
+                    "Meeting Date: 2024-10-18 | Package: All Packages | Chaired by: Traffic Consultant",
+                    "Item 1 - Work-Zone Speed Limit: Due to lane narrowing near diversion stretches, the maximum speed limit in active work zones shall be restricted to 25 km/h with rumble strips placed every 50 meters.",
+                ],
+            )
+        ],
+    )
+
     # 6. Scanned Image-Only PDF (2 pages, zero text layer -> exercises OCR)
     scanned_pdf = seed_dir / "scanned_site_directives.pdf"
     _make_scanned_image_pdf(
@@ -456,4 +484,6 @@ def seed_sample_documents(db_path=None, upload_dir: Path = UPLOAD_DIR) -> None:
     register("MoM 01 - PKG-1 Land & Utility Review", "mom", mom1_pdf, "2024-09-10", "2024-09-10", "PKG-1")
     register("MoM 02 - PKG-2 Bridge & Borrow Review", "mom", mom2_pdf, "2024-09-18", "2024-09-18", "PKG-2")
     register("MoM 03 - Monsoon Preparedness", "mom", mom3_pdf, "2024-06-15", "2024-06-15", "all")
+    register("MoM 04 - Work Zone Safety Review", "mom", mom4_pdf, "2024-07-12", "2024-07-12", "all")
+    register("MoM 05 - Highway Traffic Audit", "mom", mom5_pdf, "2024-10-18", "2024-10-18", "all")
     register("Scanned Site Directives (OCR)", "mom", scanned_pdf, "2024-11-05", "2024-11-05", "all")

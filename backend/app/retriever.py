@@ -39,6 +39,7 @@ class RetrievedPassage:
     amended_by: List[dict] = field(default_factory=list)
     is_latest_amendment: bool = False
     is_superseded: bool = False
+    disagrees_with: List[dict] = field(default_factory=list)
     coverage: float = 1.0  # share of the question (weighted by word rarity) found in this passage
 
     def to_dict(self) -> dict:
@@ -61,6 +62,7 @@ class RetrievedPassage:
             "amended_by": self.amended_by,
             "is_latest_amendment": self.is_latest_amendment,
             "is_superseded": self.is_superseded,
+            "disagrees_with": self.disagrees_with,
         }
 
 
@@ -257,14 +259,21 @@ def retrieve_passages(
             scored.append(_row_to_passage(row, score))
 
         scored.sort(key=lambda p: p.score, reverse=True)
-        top_passages = scored[:top_k]
+        candidates = scored[: max(top_k * 2, 12)]
+        top_passages = candidates[:top_k]
 
         # 5. Amendment linking: ensure circulars and their target base clauses travel together
         top_passages = _attach_amendments(conn, top_passages, user, as_on_date, top_k=top_k)
 
     if vec is not None:
-        _score_coverage(top_passages, effective_query, vec)
+        pool_by_id = {p.chunk_id: p for p in top_passages}
+        for c in candidates:
+            pool_by_id.setdefault(c.chunk_id, c)
+        _score_coverage(list(pool_by_id.values()), effective_query, vec)
 
+    top_passages = _attach_same_rank_conflicts(
+        top_passages, candidates, effective_query, query_clauses, top_k=top_k
+    )
     return top_passages, effective_query
 
 
@@ -448,3 +457,200 @@ def _attach_amendments(
     combined = list(by_chunk_id.values())
     combined.sort(key=lambda x: x.score, reverse=True)
     return combined[: max(top_k, 6)]
+
+
+_UNIT_ALIASES = {
+    "m": "m", "meter": "m", "meters": "m", "metre": "m", "metres": "m",
+    "km": "km", "kilometer": "km", "kilometers": "km",
+    "mm": "mm", "cm": "cm",
+    "km/h": "km/h", "kmph": "km/h", "kph": "km/h",
+    "day": "days", "days": "days",
+    "hr": "hours", "hrs": "hours", "hour": "hours", "hours": "hours",
+    "month": "months", "months": "months",
+    "year": "years", "years": "years",
+    "min": "min", "mins": "min", "minute": "min", "minutes": "min",
+    "%": "%", "percent": "%", "pct": "%",
+    "lux": "lux",
+    "kg": "kg", "kn": "kn", "mt": "mt", "ton": "mt", "tons": "mt", "tonne": "mt", "tonnes": "mt",
+    "lakh": "lakh", "lakhs": "lakh", "crore": "crore", "crores": "crore",
+    "sqm": "sqm", "cum": "cum",
+    "deg": "deg", "degree": "deg", "degrees": "deg",
+    "hp": "hp",
+}
+
+_NOISE_MASK_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
+    r"|\b\d+\+\d+\b"
+    r"|\b(?:clause|sub-clause|cl\.?|section|table|item|mom|circular|page|fig\.?|no\.?)\s*\d+(?:\.\d+)*\b"
+    r"|\b(?:nh|sh|is|irc|pkg)-?\s*\d+\b",
+    re.IGNORECASE,
+)
+_NUM_UNIT_RE = re.compile(r"(?<!\d\.)\b(\d+(?:\.\d+)?)\s*(%|km/h|[a-zA-Z]+)?")
+_GRADE_RE = re.compile(r"\b([a-zA-Z]{1,4})-?(\d{2,3})\b")
+_NEG_RE = re.compile(
+    r"\b(?:not|never|neither|prohibited|forbidden|banned|barred|disallowed|exempt|waived|rejected)\b"
+    r"|\bno\s+(?:[a-z]+\s+){0,2}(?:permitted|allowed|required|work|laying|paving|use)\b",
+    re.IGNORECASE,
+)
+_POS_RE = re.compile(r"\b(?:permitted|allowed|shall|must|mandatory|required|approved|compulsory)\b", re.IGNORECASE)
+_NON_GRADE_PREFIXES = {"nh", "sh", "is", "irc", "pkg", "mom", "item", "page", "no", "fig", "cl", "p"}
+
+
+def _topic_stems(text: str) -> set:
+    words = re.findall(r"[a-zA-Z]{3,}", text.lower())
+    return {w[:5] for w in words if w not in STOPWORDS and w not in GENERIC_QUERY_WORDS and w not in _UNIT_ALIASES}
+
+
+def _extract_quantities(text: str) -> List[Tuple[float, str, set]]:
+    cleaned = _NOISE_MASK_RE.sub(" ", text)
+    items: List[Tuple[float, str, set]] = []
+
+    for m in _NUM_UNIT_RE.finditer(cleaned):
+        val = float(m.group(1))
+        raw_u = (m.group(2) or "").lower()
+        if raw_u in _UNIT_ALIASES:
+            unit = _UNIT_ALIASES[raw_u]
+        elif raw_u and raw_u not in STOPWORDS and len(raw_u) > 2:
+            unit = raw_u.rstrip("s") if len(raw_u) > 3 else raw_u
+        else:
+            continue
+        window = cleaned[max(0, m.start() - 75) : min(len(cleaned), m.end() + 75)]
+        items.append((val, unit, _topic_stems(window)))
+
+    for m in _GRADE_RE.finditer(cleaned):
+        prefix = m.group(1).lower()
+        if prefix in _NON_GRADE_PREFIXES or prefix in STOPWORDS:
+            continue
+        val = float(m.group(2))
+        window = cleaned[max(0, m.start() - 75) : min(len(cleaned), m.end() + 75)]
+        items.append((val, f"grade:{prefix}", _topic_stems(window)))
+
+    return items
+
+
+def _same_rank_non_amending(a: RetrievedPassage, b: RetrievedPassage) -> bool:
+    if a.doc_id == b.doc_id or a.doc_type != b.doc_type:
+        return False
+    if a.is_superseded or b.is_superseded:
+        return False
+    if a.amends_doc_id == b.doc_id or b.amends_doc_id == a.doc_id:
+        return False
+    if (
+        a.doc_type == "circular"
+        and a.amends_doc_id
+        and b.amends_doc_id
+        and a.amends_doc_id == b.amends_doc_id
+        and (a.amends_clause or "").strip() == (b.amends_clause or "").strip()
+    ):
+        return False
+    return True
+
+
+def _passages_disagree(a: RetrievedPassage, b: RetrievedPassage, query: str) -> bool:
+    q_stems = _topic_stems(query)
+    shared_clauses = set(a.clause_numbers) & set(b.clause_numbers)
+
+    # 1. Numeric / unit / material-grade disagreement in shared topic context
+    qa = _extract_quantities(a.content)
+    qb = _extract_quantities(b.content)
+    vals_by_unit_a: Dict[str, set] = {}
+    vals_by_unit_b: Dict[str, set] = {}
+    for v, u, _ in qa:
+        vals_by_unit_a.setdefault(u, set()).add(v)
+    for v, u, _ in qb:
+        vals_by_unit_b.setdefault(u, set()).add(v)
+
+    for va, ua, ctxa in qa:
+        for vb, ub, ctxb in qb:
+            if ua != ub or va == vb:
+                continue
+            # Ignore when both passages share that exact value elsewhere (e.g. multi-row table)
+            if va in vals_by_unit_b.get(ua, set()) and vb in vals_by_unit_a.get(ub, set()):
+                continue
+            shared_ctx = ctxa & ctxb
+            if shared_ctx and ((shared_ctx & q_stems) or shared_clauses):
+                return True
+
+    # 2. Opposite polarity (permitted/mandatory vs prohibited/not allowed) on shared sentences
+    sents_a = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", a.content) if len(s.strip()) > 12]
+    sents_b = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", b.content) if len(s.strip()) > 12]
+    for sa in sents_a:
+        stems_a = _topic_stems(sa)
+        neg_a = bool(_NEG_RE.search(sa))
+        pos_a = bool(_POS_RE.search(sa)) and not neg_a
+        if not (neg_a or pos_a):
+            continue
+        for sb in sents_b:
+            stems_b = _topic_stems(sb)
+            neg_b = bool(_NEG_RE.search(sb))
+            pos_b = bool(_POS_RE.search(sb)) and not neg_b
+            if not ((pos_a and neg_b) or (neg_a and pos_b)):
+                continue
+            shared = stems_a & stems_b
+            if len(shared) >= 2 and ((shared & q_stems) or shared_clauses):
+                return True
+
+    return False
+
+
+def _attach_same_rank_conflicts(
+    top_passages: List[RetrievedPassage],
+    candidates: List[RetrievedPassage],
+    query: str,
+    query_clauses: List[str],
+    top_k: int,
+) -> List[RetrievedPassage]:
+    """
+    Variant D: if two relevant documents of the same rank disagree and neither amends the other,
+    tag both and keep both at the top so the assistant presents both with dates without choosing.
+    """
+    if not top_passages:
+        return top_passages
+
+    by_id: Dict[int, RetrievedPassage] = {p.chunk_id: p for p in top_passages}
+    for c in candidates:
+        by_id.setdefault(c.chunk_id, c)
+
+    top_score = top_passages[0].score
+    relevant_pool = [
+        p for p in by_id.values()
+        if not p.is_superseded
+        and p.score >= max(0.14, top_score * 0.45)
+        and (
+            p.coverage >= 0.45
+            or (query_clauses and any(qc in p.clause_numbers for qc in query_clauses))
+        )
+    ]
+    relevant_pool.sort(key=lambda p: p.score, reverse=True)
+
+    conflict_ids = set()
+    for i, pa in enumerate(relevant_pool):
+        for pb in relevant_pool[i + 1 :]:
+            if _same_rank_non_amending(pa, pb) and _passages_disagree(pa, pb, query):
+                conflict_ids.add(pa.chunk_id)
+                conflict_ids.add(pb.chunk_id)
+                pa.disagrees_with.append({
+                    "doc_id": pb.doc_id,
+                    "title": pb.doc_title,
+                    "date_of_issue": pb.date_of_issue,
+                    "effective_date": pb.effective_date,
+                    "page_number": pb.page_number,
+                })
+                pb.disagrees_with.append({
+                    "doc_id": pa.doc_id,
+                    "title": pa.doc_title,
+                    "date_of_issue": pa.date_of_issue,
+                    "effective_date": pa.effective_date,
+                    "page_number": pa.page_number,
+                })
+
+    if not conflict_ids:
+        return top_passages
+
+    # Bring conflicting same-rank passages into the top slots (preserving chronological readability inside top)
+    conflicts = [p for p in relevant_pool if p.chunk_id in conflict_ids]
+    conflicts.sort(key=lambda p: (p.effective_date, p.date_of_issue, p.doc_id))
+    others = [p for p in top_passages if p.chunk_id not in conflict_ids]
+    return (conflicts + others)[: max(top_k, 6)]
+

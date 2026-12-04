@@ -109,7 +109,7 @@ npm run dev
 
 ## Tests & Evaluation
 
-Run the automated test suite (chunking, OCR, package access filter, latest-rule-wins amendments, "as on" date, document replacement):
+Run the automated test suite (chunking, OCR, package access filter, latest-rule-wins amendments, "as on" date, same-rank disagreements, document replacement):
 
 ```bash
 cd backend
@@ -132,4 +132,5 @@ Latest benchmark output on the sample dataset:
 - Auth uses a lightweight demo user switcher (`X-User` header) instead of passwords/JWT so reviewers can test role and package isolation in one click.
 - When a document is replaced, old chunks are deleted immediately from both `chunks` and `chunks_fts`, and active circulars pointing to the old document are re-linked to the new version.
 - Chained amendments (e.g., Circular 06 superseding Circular 01 on Clause 4.12.3) are ordered by `effective_date DESC`, respecting the optional "As on" date filter.
+- Same-rank documents mean documents sharing the same `doc_type` where neither amends or supersedes the other; when they disagree on values or permissions, both are shown with their dates without choosing between them (e.g., `MoM 04` vs `MoM 05` on work-zone speed limits).
 - Citation links are verified against actually retrieved passages only; any citation not present in retrieved chunks is ignored.

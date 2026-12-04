@@ -20,7 +20,8 @@ Rules you must follow:
 4. If the user asks about a specific clause number, include the exact wording from the excerpt.
 5. If the user asks about a table, answer from the exact row and column and include that table row in markdown.
 6. If the excerpts do not contain the answer, reply: "I could not find this information in the project documents." Do not fabricate an answer.
-7. If the user asks in Hindi, respond in Hindi while keeping exact [Document Title, p. X] citations."""
+7. If the user asks in Hindi, respond in Hindi while keeping exact [Document Title, p. X] citations.
+8. If two documents of the same rank (same document type) disagree and neither amends the other, show BOTH with their dates and [Document Title, p. X] citations, and DO NOT choose between them."""
 
 
 def build_context_block(passages: List[RetrievedPassage], as_on_date: Optional[str] = None) -> str:
@@ -35,10 +36,16 @@ def build_context_block(passages: List[RetrievedPassage], as_on_date: Optional[s
         elif p.is_superseded and p.amended_by:
             latest = p.amended_by[0]
             status_tag = f" | SUPERSEDED by {latest['title']} (effective {latest['effective_date']})"
+        elif p.disagrees_with:
+            others = ", ".join(f"{d['title']} ({d['effective_date']})" for d in p.disagrees_with)
+            status_tag = (
+                f" | SAME-RANK DISAGREEMENT with {others} "
+                f"(neither amends the other — show both with dates and do not choose)"
+            )
 
         header = (
             f"--- Excerpt {i}: [{p.doc_title}, p. {p.page_number}] "
-            f"(type={p.doc_type}, pkg={p.package}, effective={p.effective_date}{status_tag}) ---"
+            f"(type={p.doc_type}, pkg={p.package}, issued={p.date_of_issue}, effective={p.effective_date}{status_tag}) ---"
         )
         lines.append(header)
         lines.append(p.content.strip())
@@ -139,6 +146,27 @@ def _extractive_answer(query: str, passages: List[RetrievedPassage]) -> str:
                 f"[{base.doc_title}, p. {base.page_number}]."
             )
         return "\n\n".join(parts)
+
+    # 1.5 Same-rank disagreement (Variant D): show all conflicting docs with their dates and do not choose
+    conflicts = [p for p in passages if p.disagrees_with]
+    if len(conflicts) >= 2:
+        conflicts.sort(key=lambda p: (p.effective_date, p.date_of_issue, p.doc_id))
+        rank_label = conflicts[0].doc_type.replace("_", " ")
+        lines = [
+            f"**Disagreement between documents of the same rank ({rank_label}) — neither amends the other:**",
+            "Both documents are shown below with their dates without choosing between them:",
+        ]
+        for idx, p in enumerate(conflicts, 1):
+            date_info = (
+                f"Date: {p.effective_date}"
+                if p.date_of_issue == p.effective_date
+                else f"Issued: {p.date_of_issue}, Effective: {p.effective_date}"
+            )
+            lines.append(
+                f"{idx}. **{p.doc_title}** ({date_info}):\n"
+                f"{p.content.strip()} [{p.doc_title}, p. {p.page_number}]"
+            )
+        return "\n\n".join(lines)
 
     # 2. Exact clause lookup (Variant A): return the clause verbatim
     if q_clauses:
