@@ -34,6 +34,7 @@ export default function App() {
   useEffect(() => {
     loadConversations(username);
     setActiveConvId(null);
+    setActiveCitation(null);
     if (activeTab === "feedback" && currentUser && currentUser.role !== "admin") {
       setActiveTab("chat");
     }

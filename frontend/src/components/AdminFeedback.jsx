@@ -25,7 +25,7 @@ export default function AdminFeedback({ username }) {
       <div>
         <h1 className="text-lg font-semibold text-slate-900">Feedback & Usage Metrics</h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Monitor answer latency, estimated LLM cost, and engineer feedback.
+          Monitor active LLM, answer latency, and engineer feedback.
         </p>
       </div>
 
